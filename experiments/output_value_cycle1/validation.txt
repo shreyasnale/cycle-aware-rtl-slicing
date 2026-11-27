@@ -1,0 +1,32 @@
+CIRCT MLIR VALIDATION
+=====================
+
+Input file:
+F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir
+
+circt-opt:
+F:\Projects\circt\build\bin\circt-opt.exe
+
+Return code: 0
+
+STDOUT
+------
+module {
+  hw.module @temporal_chain(in %clk : i1, in %rst : i1, in %data_in : i4, out output_value : i4, in %0 "" : i4) {
+    %true = hw.constant true
+    %c1_i4 = hw.constant 1 : i4
+    %c0_i4 = hw.constant 0 : i4
+    %1 = comb.add %reg_b, %c1_i4 : i4
+    %2 = comb.xor %rst, %true : i1
+    %3 = comb.mux %2, %1, %c0_i4 : i4
+    %4 = seq.to_clock %clk
+    %reg_b = seq.firreg %0 clock %4 : i4
+    %reg_c = seq.firreg %3 clock %4 : i4
+    hw.output %reg_c : i4
+  }
+}
+
+
+
+STDERR
+------
