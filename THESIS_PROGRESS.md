@@ -224,3 +224,68 @@ This is simulation-based behavioral equivalence for the tested benchmark and sti
 ### Conclusion
 
 Synchronous `seq.firreg` reset dependencies are now included in the cycle-aware dependency analysis. The implementation was validated through CIRCT structural checks and original-vs-reduced SystemVerilog simulation with reset exercised both initially and during operation.
+
+## Step 11 — Non-constant Reset Value Generalization
+
+### Benchmark
+
+`benchmarks/mlir/reset_dynamic_test_hw.mlir`
+
+Criterion: `<output_value, 1>`
+
+This benchmark extends the synchronous reset case from Step 10 by replacing the constant reset value with a dynamically computed value.
+
+The reset value is generated as:
+
+```text
+%reset_val = comb.add %fallback, %c1
+```
+
+and used by:
+
+```text
+seq.firreg %next clock %clk_wire reset sync %rst, %reset_val : i4
+```
+
+The existing synchronous reset dependency implementation was used without modification.
+
+### Slice Result
+
+- Temporal semantic slice includes `%c1`, `%data_in`, `%fallback`, `%next`, `%reset_val`, `%rst`, and `%reg`
+- Relevant MLIR operations: 4
+- Structural dependencies: 1
+- Final retained operations: 5
+- Final removable operations: 0
+- Potential reduction: 0.00%
+
+The zero reduction is expected because all operations contribute to the selected output through either the normal data path or the dynamically computed reset path.
+
+### Structural Validation
+
+- CIRCT MLIR validation: PASS
+- SystemVerilog generation: PASS
+- Miter SSA validation: PASS
+- Instance arity: MATCH
+- Undefined SSA references: NONE
+
+### Behavioral Validation
+
+A dedicated testbench was created at:
+
+`benchmarks/tb/tb_miter_reset_dynamic_test.sv`
+
+The testbench uses deterministic stimulus timing and exercises an initial synchronous reset, normal operation, a second synchronous reset with `fallback = 9`, reset release, and continued operation.
+
+Original and reduced designs were compared through the generated miter for 20 cycles.
+
+Result:
+
+`PASS: reduced module matched original on every cycle (20 cycles checked).`
+
+### Conclusion
+
+The existing reset dependency implementation correctly generalizes from a constant reset value to a non-constant, dynamically computed synchronous reset value.
+
+This benchmark therefore closes **Generalization Benchmark #1 — Non-constant reset value**.
+
+This is simulation-based behavioral equivalence for the tested benchmark and stimulus, not a formal proof of equivalence for arbitrary RTL designs.
