@@ -146,6 +146,43 @@ def build_dependencies(mlir_file):
                     dependency
                 )
 
+            # ------------------------------------------------
+            # Optional reset clause: reset sync|async %rst, %val
+            # Confirmed operand order from CIRCT itself (arcilator.cpp,
+            # LongestPathTest.cpp, SparseOpSCCTest.cpp):
+            #   seq.firreg %next clock %clk reset sync %rst, %resetval : T
+            # %rst is a CONTROL-type dependency; %resetval is a DATA-type
+            # dependency. Both apply at the same cycle offset as the
+            # register's main data dependency, since they are latched
+            # together with %next on the same clock edge.
+            # ------------------------------------------------
+            reset_match = re.search(
+                r"reset\s+(?:sync|async)\s+(%[\w-]+)\s*,\s*(%[\w-]+)",
+                operand_text
+            )
+
+            if reset_match:
+                reset_signal = reset_match.group(1)
+                reset_value = reset_match.group(2)
+
+                dependencies[result].append(
+                    Dependency(
+                        source=reset_signal,
+                        target=result,
+                        dependency_type="CONTROL",
+                        offset=offset
+                    )
+                )
+
+                dependencies[result].append(
+                    Dependency(
+                        source=reset_value,
+                        target=result,
+                        dependency_type="DATA",
+                        offset=offset
+                    )
+                )
+
         # ----------------------------------------------------
         # Combinational operation
         # ----------------------------------------------------

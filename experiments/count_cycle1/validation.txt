@@ -1,0 +1,34 @@
+CIRCT MLIR VALIDATION
+=====================
+
+Input file:
+F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir
+
+circt-opt:
+F:\Projects\circt\build\bin\circt-opt.exe
+
+Return code: 0
+
+STDOUT
+------
+module {
+  hw.module @mixed_test(in %clk : i1, in %rst : i1, in %enable : i1, in %mode : i1, in %data_in : i4, out count : i4) {
+    %true = hw.constant true
+    %c1_i4 = hw.constant 1 : i4
+    %c0_i4 = hw.constant 0 : i4
+    %0 = comb.add %count, %c1_i4 : i4
+    %1 = comb.xor %rst, %true : i1
+    %2 = comb.and %enable, %1 : i1
+    %3 = comb.mux %2, %0, %c0_i4 : i4
+    %4 = seq.to_clock %clk
+    %5 = comb.or %rst, %enable : i1
+    %6 = comb.mux bin %5, %3, %count : i4
+    %count = seq.firreg %6 clock %4 : i4
+    hw.output %count : i4
+  }
+}
+
+
+
+STDERR
+------

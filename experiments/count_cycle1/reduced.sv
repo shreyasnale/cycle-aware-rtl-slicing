@@ -43,20 +43,23 @@
     `define INIT_RANDOM_PROLOG_
   `endif // RANDOMIZE
 `endif // not def INIT_RANDOM_PROLOG_
-module temporal_chain(	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:1:1
-  input        clk,	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:1:30
-               rst,	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:1:44
-  input  [3:0] data_in,	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:1:58
-  output [3:0] output_value,	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:1:77
-  input  [3:0] _GEN	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:1:99
+module mixed_test(	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:1:1
+  input        clk,	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:1:26
+               rst,	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:1:40
+               enable,	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:1:54
+               mode,	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:1:71
+  input  [3:0] data_in,	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:1:86
+  output [3:0] count	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:1:105
 );
 
-  reg [3:0] reg_b;	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:9:14
-  reg [3:0] reg_c;	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:10:14
-  always @(posedge clk) begin	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:8:10
-    reg_b <= _GEN;	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:9:14
-    reg_c <= ~rst ? reg_b + 4'h1 : 4'h0;	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:3:14, :4:14, :5:10, :6:10, :7:10, :9:14, :10:14
+  reg  [3:0] count_0;	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:12:14
+  wire [3:0] _GEN = enable & ~rst ? count_0 + 4'h1 : 4'h0;	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:3:14, :4:14, :5:10, :6:10, :7:10, :8:10, :12:14
+  wire       _GEN_0 = rst | enable;	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:10:10
+  always @(posedge clk) begin	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:9:10
+    if (_GEN_0)	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:10:10
+      count_0 <= _GEN;	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:8:10, :12:14
+    else begin	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:10:10
+    end
   end // always @(posedge)
-  assign output_value = reg_c;	// F:\ThesisCycleSlicing\tmp\reduced_tc1.mlir:10:14, :11:5
+  assign count = count_0;	// F:\ThesisCycleSlicing\tmp\regress_mixed1.mlir:12:14, :13:5
 endmodule
-

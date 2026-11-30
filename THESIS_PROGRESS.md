@@ -160,3 +160,67 @@ Upload the actual V4/V5 scripts, helper modules, source RTL, intermediate MLIR, 
   - `circt-bmc -b k --module miter <file>` is suggested as a formal alternative to simulation but its exact invocation/flag set has not been verified against this CIRCT build.
   - Only one example testbench (temporal_chain's 3-input case) is provided; mixed_test's larger input set (clk, rst, enable, mode, data_in) needs its own testbench adapted from the template.
 - **Next action:** Run `generate_miter.py` + the testbench on real hardware for both benchmarks across the full cycle sweep already validated in Step 8, confirm `match` holds every cycle, and record pass/fail results here.
+## Step 10 — Synchronous Reset Dependency Support and Behavioral Validation
+
+### Benchmark
+
+`benchmarks/mlir/reset_sync_test_hw.mlir`
+
+Criterion: `<output_value, 1>`
+
+The benchmark contains a `seq.firreg` with next-state input `%next`, synchronous reset `%rst`, and reset value `%c0`.
+
+### Reset Dependency Model
+
+The slicer now explicitly represents the reset operands of `seq.firreg`:
+
+- `%next -> %reg` — STATE dependency, offset `-1`
+- `%rst -> %reg` — CONTROL dependency, offset `-1`
+- `%c0 -> %reg` — DATA dependency, offset `-1`
+
+For criterion `<output_value,1>`, the traversal reaches `%next`, `%rst`, and `%c0` at cycle 0.
+
+This keeps the reset signal and reset value in the temporal semantic slice and prevents `%c0` from being incorrectly removed and promoted to a module input.
+
+### Slice Result
+
+- Original MLIR operations: 5
+- Temporal slice nodes: 6
+- Relevant MLIR operations: 4
+- Final retained operations: 5
+- Final removable operations: 0
+- Potential reduction: 0.00%
+
+The additional structurally required `%clk_wire` operation is retained to preserve the valid `seq.firreg` structure.
+
+### Structural Validation
+
+- CIRCT MLIR validation: PASS
+- SystemVerilog generation: PASS
+- Miter SSA validation: PASS
+- Instance arity: MATCH
+- Undefined SSA references: NONE
+
+The generated miter exposes only the original primary inputs: `clk`, `rst`, and `data_in`. No artificial reset-value boundary port is introduced.
+
+### Behavioral Validation
+
+A dedicated testbench was created at `benchmarks/tb/tb_miter_reset_sync_test.sv`.
+
+The testbench exercises:
+
+1. reset initially
+2. normal operation
+3. synchronous reset re-engagement during the run
+4. reset release
+5. continued normal operation
+
+Original and reduced designs were compared through the generated miter.
+
+Result: PASS - reduced module matched original on every cycle (20 cycles checked).
+
+This is simulation-based behavioral equivalence for the tested benchmark and stimulus, not a formal proof of equivalence for arbitrary RTL designs.
+
+### Conclusion
+
+Synchronous `seq.firreg` reset dependencies are now included in the cycle-aware dependency analysis. The implementation was validated through CIRCT structural checks and original-vs-reduced SystemVerilog simulation with reset exercised both initially and during operation.
