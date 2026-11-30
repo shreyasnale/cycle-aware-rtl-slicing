@@ -1,7 +1,7 @@
 # Thesis Progress Log
 
 Project: Cycle-aware backward slicing for CIRCT/MLIR hardware descriptions  
-Repository: [mlir-program-dependence-graph](https://github.com/shreyasnale/mlir-program-dependence-graph)
+Repository: [cycle-aware-rtl-slicing](https://github.com/shreyasnale/cycle-aware-rtl-slicing) (active implementation repository; master branch)
 
 ## Purpose
 

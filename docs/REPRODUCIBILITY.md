@@ -71,6 +71,77 @@ For each result, record:
 - Full stdout/stderr or testbench transcript
 - Known limitations and whether the result is manually reviewed, simulated, or formally proven
 
-## Current repository completeness
+## 5. Current repository completeness (reviewed 2026-11-30)
 
-The current repository snapshot does not contain the exact V4/V5 scripts, `mixed_test_hw.mlir`, reduced V4/V5 MLIR, `mixed_test.sv`, generated reduced SystemVerilog, or `tb_compare.sv`. Therefore this file documents commands preserved in project notes; it does not claim that the V4–V6 experiment is currently reproducible from a fresh clone.
+The active repository now contains the benchmark inputs for the temporal-chain, mixed-logic, and synchronous-reset cases; the V4 port-fix slicer; the miter generator and SSA checker; the associated testbench sources; and selected reduced-design/validation artifacts.
+
+Available experiment folders:
+
+- experiments/count_cycle1/
+- experiments/output_value_cycle3/
+- experiments/reset_sync_cycle1/
+
+The saved validation transcripts identify a local CIRCT executable at F:\Projects\circt\build\bin\circt-opt.exe. The slicer source currently hardcodes this machine-specific path in its CIRCT_OPT constant. Update that constant for another machine, or make it a command-line/environment configuration before treating the workflow as portable.
+
+Still missing for full fresh-clone reproducibility:
+
+- Historical V4/V5 analysis scripts and exact reduced-MLIR outputs.
+- Generated Step 9 miter MLIR/SystemVerilog files for the temporal-chain and mixed-test sweeps.
+- Full captured stdout/stderr and tool-version information for every run.
+- A formal-equivalence command and preserved formal result.
+
+## 6. Run the current cycle-aware slicer
+
+The current command-line options are --mlir, --output, --cycle, optional --min-cycle, and optional --reduced.
+
+Example for the temporal-chain benchmark:
+
+    python .\src\cycle_slicing\cycle_slice_tool_v4_portfix.py --mlir .\benchmarks\mlir\temporal_chain_hw.mlir --output output_value --cycle 1
+
+Example for the mixed-test counter:
+
+    python .\src\cycle_slicing\cycle_slice_tool_v4_portfix.py --mlir .\benchmarks\mlir\mixed_test_hw.mlir --output count --cycle 1
+
+The progress log records the Step 8 cycle sweep and its operation counts. The checked-in validation transcripts are available in the corresponding experiment folders. These counts describe MLIR operations, not physical gate count, area, power, or timing.
+
+## 7. Generate and structurally check a miter
+
+The miter generator accepts an original MLIR module, a reduced MLIR module, the output criterion, and an output path:
+
+    python .\src\cycle_slicing\generate_miter.py --original <original.mlir> --reduced <reduced.mlir> --criterion output_value --output <miter.mlir>
+    python .\src\cycle_slicing\check_miter_ssa.py <miter.mlir>
+
+The custom checker looks for undefined SSA references, duplicate module names, and instance result-arity mismatches. It is a lightweight structural check, not a replacement for circt-opt.
+
+The Step 9 progress entry records that selected generated miters passed this custom checker. It also explicitly records that the temporal-chain and mixed-test miters had not yet been run through the real CIRCT lowering/export and Icarus simulation flow. Verify the flags supported by the installed CIRCT build before running the next stage.
+
+## 8. Synchronous-reset experiment
+
+The current reset-specific inputs and evidence are:
+
+- MLIR benchmark: benchmarks/mlir/reset_sync_test_hw.mlir
+- Testbench: benchmarks/tb/tb_miter_reset_sync_test.sv
+- Reduced design and CIRCT validation transcript: experiments/reset_sync_cycle1/
+
+The progress log records CIRCT validation PASS, SystemVerilog generation PASS, miter SSA validation PASS, and a 20-cycle simulation in which the reduced module matched the original on every checked cycle. This is finite-stimulus simulation evidence, not formal equivalence.
+
+The exact temporary generated-miter paths and full command transcript were not committed with this experiment. For a fresh reproduction, regenerate the miter and reduced SystemVerilog, then compile the generated miter module together with the reset testbench using Icarus Verilog. Preserve the exact commands, tool versions, and complete simulator output in the experiment directory.
+
+## 9. Record each future experiment
+
+For every new benchmark or criterion, record:
+
+- Git commit and operating system
+- CIRCT/MLIR version or build commit
+- Icarus Verilog version, if used
+- Input RTL and exact input MLIR
+- Slicing criterion and minimum cycle
+- Exact commands and output paths
+- Original and retained operation-counting rule
+- CIRCT validation and SystemVerilog-generation results
+- Miter structural-check result
+- Simulation stimulus and cycle count, if simulated
+- Formal tool, options, assumptions, and result, if formally checked
+- Known limitations and any failed cases
+
+Do not label a result formally equivalent unless a formal equivalence run was actually completed and its inputs, assumptions, command, and result are preserved.
