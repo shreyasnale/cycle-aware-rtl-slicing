@@ -289,3 +289,14 @@ The existing reset dependency implementation correctly generalizes from a consta
 This benchmark therefore closes **Generalization Benchmark #1 — Non-constant reset value**.
 
 This is simulation-based behavioral equivalence for the tested benchmark and stimulus, not a formal proof of equivalence for arbitrary RTL designs.
+
+
+## Step 12 — FSM slicing with an independent sequential cone
+
+- **Goal:** Check whether a cycle-aware slice of an FSM state excludes an unrelated register cone that shares the same clock.
+- **Changes:** Added `benchmarks/rtl/fsm_unrelated_test.sv` and its CIRCT-lowered representation at `benchmarks/mlir/fsm_unrelated_test_hw.mlir`. The benchmark contains a three-state FSM and an independent `extra_in + 1` register driving `unrelated_out`.
+- **Criterion:** `<state,3>`, minimum cycle 0.
+- **Observed result:** 18 original operations; 15 retained; 3 removed; 16.67% operation-count reduction. The removed operations are the unrelated constant, addition, and register. The FSM logic remains in the semantic keep set; `seq.to_clock` is retained structurally.
+- **Validation evidence:** The user-provided run transcript records `circt-opt` acceptance, slicer CIRCT validation PASS, and SystemVerilog generation PASS. This automation did not independently rerun the Windows toolchain. No behavioral miter or formal equivalence result is claimed.
+- **Status:** Benchmark and structural slicing result recorded; behavioral equivalence remains open.
+- **Next action:** Build and run an FSM original-versus-reduced miter with reset/start transition coverage, then test additional FSM encodings.

@@ -255,3 +255,17 @@ The dependency analysis must account for the data path, the enable/control path,
 > I have implemented a prototype for cycle-aware backward RTL slicing in CIRCT/MLIR. The slicing criterion is a signal and a cycle, such as <output_value, 3>. The analysis builds typed dependencies and traverses them backwards with temporal offsets: supported combinational dependencies remain in the same cycle, while register next-state dependencies move to the previous cycle. I added structural boundary-port handling to prevent dangling SSA references and extended seq.firreg dependency extraction to include explicit reset control and reset-value operands. The prototype has been evaluated on temporal-chain, mixed-logic, and synchronous-reset benchmarks. CIRCT validation and SystemVerilog generation results are recorded, and the synchronous-reset benchmark passed a 20-cycle original-versus-reduced simulation. The general Step 9 miter flow still needs real toolchain execution for the temporal-chain and mixed-test cases, and formal equivalence remains future work.
 
 ---
+
+
+## 7.5 FSM with an independent sequential cone (2026-12-10)
+
+**RTL:** `benchmarks/rtl/fsm_unrelated_test.sv`  
+**MLIR:** `benchmarks/mlir/fsm_unrelated_test_hw.mlir`  
+**Criterion:** `<state,3>`, minimum cycle 0  
+**Experiment record:** `docs/experiments/fsm_unrelated_cycle3.md`
+
+The benchmark combines a three-state FSM with a separate register that computes `extra_in + 1`. Both registers use the same clock, but the unrelated register has no dependency on the FSM state or its controls. The recorded temporal slice follows the FSM state and transition logic across cycles 0–3.
+
+The user-provided slicer transcript reports 18 original MLIR operations, 15 retained operations, and 3 removable operations (16.67% operation-count reduction). The removed operations are the unrelated constant, addition, and register. The clock conversion operation remains as a structural dependency. The transcript records CIRCT validation PASS and SystemVerilog generation PASS.
+
+**Evidence boundary:** These results are transcribed from the user's local Windows console output; the toolchain was not rerun during this documentation update. This benchmark has not yet been checked with an original-versus-reduced behavioral miter or formal equivalence. Therefore, the result demonstrates structural slice separation for this example, not general FSM correctness or behavioral equivalence.
