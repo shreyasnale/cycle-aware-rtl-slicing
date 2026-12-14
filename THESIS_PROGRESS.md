@@ -289,3 +289,817 @@ The existing reset dependency implementation correctly generalizes from a consta
 This benchmark therefore closes **Generalization Benchmark #1 — Non-constant reset value**.
 
 This is simulation-based behavioral equivalence for the tested benchmark and stimulus, not a formal proof of equivalence for arbitrary RTL designs.
+
+## Step 12 — Multi-Module / Hierarchy Limitation (Documented, Deferred)
+
+### Benchmark
+
+`benchmarks/rtl/hierarchy_test.sv`, a trivial two-module design (`top`
+instantiating `child`), converted to real CIRCT MLIR via `circt-verilog`.
+
+### Result
+
+Running the slicer with `--output output_value --cycle 0` resolved the
+criterion to `<%0,0>` — `@child`'s internal value — instead of `@top`'s
+actual output `%child_inst.result`. The criterion-resolution function
+uses an unscoped, single-match `re.search` across the whole file for
+both `hw.module` and `hw.output`, with no module boundary awareness and
+no check that the found output's name matches the requested `--output`
+argument. This has held, by coincidence, for every single-module
+benchmark so far, since there was only ever one `hw.module`/`hw.output`
+pair to find.
+
+A second, compounding issue was also confirmed: CIRCT's dotted
+destructured-instance-result naming (`%child_inst.result`) does not
+match the `[\w-]+` identifier regex used throughout the tool, so
+`hw.instance` operations are invisible to dependency construction
+independent of the criterion bug above.
+
+### Decision
+
+Full hierarchy support requires a module-aware (`ModuleInfo`-based)
+redesign, not a local patch — contrast with the `seq.firreg` reset
+fixes, each of which was a localized addition to an already-correct
+architecture. This was deliberately deferred in favor of completing
+generalization testing across single-module RTL patterns first (the
+existing architecture covers these without requiring a redesign).
+
+Full details, root-cause code citations, and a sketch of the required
+redesign are recorded in `docs/LIMITATIONS.md`.
+
+## Step 13 — Asynchronous Reset Generalization
+
+### Benchmark
+
+`benchmarks/rtl/reset_async_test.sv`, converted to real CIRCT MLIR via
+`circt-verilog`:
+
+```mlir
+hw.module @reset_async_test(in %clk : i1, in %rst : i1, in %data_in : i4, out output_value : i4) {
+  %c1_i4 = hw.constant 1 : i4
+  %c0_i4 = hw.constant 0 : i4
+  %0 = comb.add %data_in, %c1_i4 : i4
+  %1 = seq.to_clock %clk
+  %output_value = seq.firreg %0 clock %1 reset async %rst, %c0_i4 : i4
+  hw.output %output_value : i4
+}
+```
+
+Criterion: `<output_value, 1>`
+
+This benchmark replaces the `reset sync` keyword used in Steps 10–11
+with `reset async`, keeping a constant reset value, to test whether the
+existing reset-dependency regex (`reset\s+(?:sync|async)\s+...`)
+generalizes to the async spelling without modification.
+
+### Slice Result
+
+- Temporal semantic slice includes `%0`, `%c0_i4`, `%c1_i4`, `%data_in`,
+  `%rst`, and `%output_value`
+- `%rst` and `%c0_i4` are both correctly tracked at cycle 0 (offset -1,
+  the same offset as the register's next-value operand `%0`) — i.e.
+  identical treatment to the `reset sync` case
+- Relevant MLIR operations: 4
+- Structural dependencies: 1
+- Final retained operations: 5
+- Final removable operations: 0
+- Potential reduction: 0.00%
+
+No code change was required. The existing fix already generalizes
+correctly to the async spelling, because both keywords are matched by
+the same regex and are given the same offset treatment.
+
+### Structural Validation
+
+- CIRCT MLIR validation (`circt-opt`, round-tripped unchanged): PASS
+- Miter SSA validation: PASS
+- Instance arity: MATCH
+- Undefined SSA references: NONE
+
+### Behavioral Validation
+
+A dedicated testbench was created at `benchmarks/tb/tb_miter_reset_async_test.sv`.
+Unlike the Step 10/11 testbenches, this one asserts and releases `rst`
+asynchronously, mid-cycle, with no clock edge occurring during the
+pulse — specifically exercising the asynchronous-reset path rather than
+reusing synchronous-style, clock-edge-aligned stimulus.
+
+The testbench exercises:
+
+1. reset initially
+2. normal operation
+3. asynchronous reset re-engagement during the run (mid-cycle, not
+   clock-edge-aligned)
+4. reset release
+5. continued normal operation
+
+Result: PASS - reduced module matched original on every cycle (20 cycles checked).
+
+This is simulation-based behavioral equivalence for the tested
+benchmark and stimulus, not a formal proof of equivalence for arbitrary
+RTL designs.
+
+### Conclusion
+
+The existing reset dependency implementation correctly generalizes from
+synchronous to asynchronous reset. This benchmark closes
+**Generalization Benchmark #3 — Asynchronous reset** (module hierarchy,
+Benchmark #2, remains open and documented in `docs/LIMITATIONS.md`).
+
+## Step 14 — Multiple Clock Domain Generalization (Disjoint Domains)
+
+### Benchmark
+
+`benchmarks/rtl/multi_clock_test.sv`: two registers, each clocked by its
+own independent clock (`clk_a`, `clk_b`), with no logical connection
+between the two domains. Converted to real CIRCT MLIR via
+`circt-verilog`:
+
+```mlir
+hw.module @multi_clock_test(in %clk_a : i1, in %clk_b : i1, in %data_in : i4, out out_a : i4, out out_b : i4) {
+  %c2_i4 = hw.constant 2 : i4
+  %c1_i4 = hw.constant 1 : i4
+  %0 = comb.add %data_in, %c1_i4 : i4
+  %1 = seq.to_clock %clk_a
+  %out_a = seq.firreg %0 clock %1 : i4
+  %2 = comb.add %data_in, %c2_i4 : i4
+  %3 = seq.to_clock %clk_b
+  %out_b = seq.firreg %2 clock %3 : i4
+  hw.output %out_a, %out_b : i4, i4
+}
+```
+
+This benchmark is the first with **two output ports on a single
+`hw.output` line** in a single module (as opposed to Step 12's separate
+multi-module case), exercising the multi-output-port path of criterion
+resolution for the first time. It is also the first generalization
+benchmark where a genuine, non-trivial reduction is expected, since
+`out_b`'s entire fan-in cone is logically irrelevant to a criterion on
+`out_a`.
+
+Criterion: `<out_a, 1>`
+
+### Slice Result
+
+- Criterion correctly resolved to `%out_a`, not confused with `%out_b`,
+  confirming multi-output-port resolution works correctly within a
+  single module (the Step 12 hierarchy bug was specifically about
+  resolving across separate `hw.module`s, not multiple ports within one)
+- The entire `clk_b` domain (`%c2_i4`, `%2 = comb.add`, `%3 =
+  seq.to_clock %clk_b`, `%out_b = seq.firreg ...`) was correctly
+  identified as irrelevant and removed
+- Original MLIR operations: 8
+- Final retained operations: 4
+- Final removable operations: 4
+- **Potential reduction: 50.00%**
+
+This is the first generalization benchmark with a genuine, non-trivial
+reduction (the three reset benchmarks and the async-reset benchmark all
+reduced 0%, since every operation in those minimal designs was relevant
+to the criterion).
+
+The reduced module's `out_b` output port is dropped entirely from the
+signature (`hw.output %out_a : i4` only). The unused `clk_b` input port
+is retained in the signature even though nothing in the reduced body
+references it — ports are structurally preserved as boundary
+interfaces, consistent with the structural-keep handling already
+established for retained clocks in earlier benchmarks; only unused
+*operations* are pruned, not unused *input ports*.
+
+### Structural Validation
+
+- CIRCT MLIR validation (`circt-opt`, round-tripped unchanged): PASS
+- Miter SSA validation: PASS
+- Instance arity: MATCH
+- Undefined SSA references: NONE
+
+The generated miter correctly handles the asymmetric output lists
+between the original (`out_a`, `out_b`) and reduced (`out_a` only)
+modules: `orig_out_b` is bound from the original instance but simply
+not included in the comparison, since only the criterion signal is
+compared.
+
+### Behavioral Validation
+
+A dedicated testbench was created at
+`benchmarks/tb/tb_miter_multi_clock_test.sv`, driving `clk_a` (10ns
+period) and `clk_b` (7ns period) at deliberately incommensurate
+frequencies, so `clk_b`'s edges fall at arbitrary, unrelated points
+relative to `clk_a`'s — stress-testing that `out_a`'s correctness does
+not depend on `clk_b`'s behavior at all.
+
+**Testbench-race finding:** the first run of this testbench, sampling
+`match` immediately after `@(posedge clk_a)` with no settling delay
+(the same pattern used in Steps 10, 11, and 13), reported a mismatch at
+cycle 0 (`orig_out_a=x redu_out_a=x`). This is not a slicing-tool defect:
+`out_a` has no reset in this design, so before the first clock edge it
+is genuinely `X` in simulation, and sampling in the same delta-cycle as
+the edge reads the pre-update (`X`) value before the nonblocking
+assignment retires. In the reset-based benchmarks (Steps 10, 11, 13)
+this same sampling race was harmless, because original and reduced are
+identical replicas racing identically, so even a stale sample compares
+equal; here, at cycle 0 specifically, there is no prior defined value
+for the race to be stale *with* — it is true `X`, and `X == X`
+evaluates to `X`, which correctly fails a `!== 1'b1` check. Adding a
+`#1` settling delay after `@(posedge clk_a)` before sampling resolved
+this. This is the first empirical manifestation of the testbench
+sampling-race class that was flagged theoretically earlier in this
+project; the fix (settle before sampling) should be applied to new
+testbenches going forward, particularly for any future no-reset design.
+
+After the fix, result: PASS - reduced module matched original on every
+cycle (20 cycles checked).
+
+### Conclusion
+
+**Confirmed:** disjoint clock domains are correctly isolated by the
+current slicer. The benchmark contains two independent register cones
+driven by different clocks. For the criterion `<out_a, 1>`, the
+backward slice remains entirely within the `clk_a` dependency cone and
+removes the independent `clk_b` cone. This demonstrates that disjoint
+clock domains are structurally isolated correctly, with CIRCT-validated
+and simulation-validated correctness of the result, and is the first
+generalization benchmark to demonstrate a genuine (non-zero) reduction.
+
+**Not tested by this benchmark:** a dependency chain that crosses from
+one clock domain into another. `backward_slice`'s traversal never
+visited `clk_b`'s register at all in this experiment — not because the
+tool reasoned about clock domains, but because there is no dependency
+edge whatsoever between the two disjoint register cones. The global
+`cycle` index in this trace only ever meant "cycle N of `out_a`,
+clocked by `clk_a`," because that was the only register the traversal
+ever reached. Clock signals themselves (`seq.to_clock`) are not
+cycle-indexed at all in this tool — they are handled as `STRUCTURAL
+KEEP`, outside the temporal (`TEMPORAL SEMANTIC SLICE`) domain entirely.
+
+**Open question:** whether the current single global cycle index
+(`source_cycle = current_cycle + offset` in `backward_slice`) has a
+coherent interpretation when a backward slice must traverse a
+dependency edge from a register clocked by one clock into the
+next-state logic of a register clocked by a different clock (e.g. an
+unsynchronized clock-domain-crossing path). This benchmark does not
+exercise that case, so it is left as an open generalization question —
+see Step 15 — rather than a demonstrated defect.
+
+This benchmark closes **Generalization Benchmark #4 — Multiple
+*disjoint* clock domains**. Cross-clock-domain dependency chains remain
+a separate, open item, addressed next in Step 15.
+
+## Step 15 — Cross-Clock-Domain Dependency Chain (Open Question from Step 14, Now Settled)
+
+### Motivation
+
+Step 14 confirmed that *disjoint* clock domains are correctly isolated,
+but explicitly left open whether the slicer's single global `cycle`
+index has a coherent interpretation when a backward slice must
+traverse a dependency edge *from* a register clocked by one clock
+*into* the next-state logic of a register clocked by a different
+clock. This step builds that case directly and inspects the trace.
+
+### Benchmark
+
+`benchmarks/rtl/cdc_chain_test.sv` — deliberately unsynchronized
+clock-domain-crossing chain, with no synchronizer:
+
+```systemverilog
+module cdc_chain_test (
+    input  logic       clk_a,
+    input  logic       clk_b,
+    input  logic [3:0] data_in,
+    output logic [3:0] output_value
+);
+    logic [3:0] reg_b;
+    logic [3:0] next_a;
+    logic [3:0] reg_a;
+
+    always_ff @(posedge clk_b)
+        reg_b <= data_in + 4'd1;
+
+    assign next_a = reg_b + 4'd1;
+
+    always_ff @(posedge clk_a)
+        reg_a <= next_a;
+
+    assign output_value = reg_a;
+endmodule
+```
+
+Converted via `circt-verilog` to:
+
+```mlir
+hw.module @cdc_chain_test(in %clk_a : i1, in %clk_b : i1, in %data_in : i4, out output_value : i4) {
+  %c1_i4 = hw.constant 1 : i4
+  %0 = comb.add %data_in, %c1_i4 : i4
+  %1 = seq.to_clock %clk_b
+  %reg_b = seq.firreg %0 clock %1 : i4
+  %2 = comb.add %reg_b, %c1_i4 : i4
+  %3 = seq.to_clock %clk_a
+  %reg_a = seq.firreg %2 clock %3 : i4
+  hw.output %reg_a : i4
+}
+```
+
+`reg_b` (clocked by `clk_b`) feeds `reg_a` (clocked by `clk_a`)
+directly through combinational logic, with no synchronizer — the
+dependency chain crosses the clock boundary.
+
+### Experiment 1 — default minimum cycle (0)
+
+Criterion `<output_value, 1>`, default `--min-cycle 0`:
+
+```
+Visiting %reg_a at cycle 1
+Visiting %2 at cycle 0
+Visiting %c1_i4 at cycle 0
+Visiting %reg_b at cycle 0
+```
+
+The traversal reached `%reg_b@0` but went no further, because
+`%reg_b`'s own next-state dependency (`%0`) lives at cycle -1, which is
+below the configured `--min-cycle 0` floor. Final retained operations:
+6 of 7; removed: `%0 = comb.add %data_in, %c1_i4` (the operation
+computing `reg_b`'s own next value). Potential reduction: 14.29%. This
+by itself only shows the boundary was reached, not whether the index
+crossing it is coherent.
+
+### Experiment 2 — minimum cycle -1
+
+Same criterion, `--min-cycle -1`:
+
+```
+Visiting %reg_a at cycle 1
+Visiting %2 at cycle 0
+Visiting %c1_i4 at cycle 0
+Visiting %reg_b at cycle 0
+Visiting %0 at cycle -1
+Visiting %c1_i4 at cycle -1
+Visiting %data_in at cycle -1
+```
+
+The traversal now continues straight through `%reg_b@0` into its own
+`clk_b`-side next-state dependency at `%0@-1` and `%data_in@-1`, using
+the same shared integer counter throughout. Final retained operations:
+7 of 7 (0% reduction — correctly, since nothing here is prunable).
+
+### Finding
+
+**Confirmed:** the implementation's `cycle` index is, mechanically, a
+*register-hop-depth* counter (`source_cycle = current_cycle + offset`,
+decremented once per register crossing walked backward), not a
+clock-aware physical-edge index. In every single-clock benchmark validated
+so far (Steps 10–14), hop-depth and physical clock-edge index coincide,
+because there is only one clock to hop across — so "cycle N" has
+always meant both things at once, with no way to tell they were
+distinct concepts. This benchmark is the first to force them apart:
+`%reg_b` (an edge of `clk_b`) and `%reg_a` (an edge of `clk_a`) are
+assigned adjacent integer cycle labels (0 and 1) with nothing in the
+tool tracking that these refer to two different, physically unrelated
+clocks — confirmed directly in Step 14's own benchmark to run at
+incommensurate periods (10ns vs. 7ns) with no fixed phase relationship.
+
+**What this does not show:** it does not demonstrate an incorrect
+keep/remove decision in this benchmark. The full retained set (`%0`
+through `%reg_a`, when `--min-cycle` is low enough to reach it) is
+exactly the correct, necessary and sufficient set for computing
+`output_value` in real hardware — nothing is wrongly pruned or wrongly
+kept here. Whether a cross-domain numerical-label collision could
+cause an actually wrong decision in a more complex topology (e.g. two
+differently-clocked sources converging into one mux, where both
+branches are mislabeled with the same cycle number by coincidence)
+remains a separate, still-open question that this benchmark does not
+construct or answer.
+
+### Tooling note surfaced during this experiment
+
+Running this experiment exposed a second, independent issue: the
+`experiments/<name>_cycle<N>/` output directory is derived solely from
+`--output`/`--cycle` and ignores `--reduced`, so this benchmark's run
+wrote its `validation.txt`/`reduced.sv` into
+`experiments/output_value_cycle1/` — the same folder already used by
+Steps 12 and 13, which also criterion-name `output_value`. This is a
+tooling/reproducibility defect, not a slicing-semantics finding; full
+details and a backup of the pre-overwrite state are recorded in
+`docs/REPRODUCIBILITY.md` §10.
+
+### Conclusion
+
+**Generalization Benchmark #5 — Cross-clock-domain dependency chains**
+is closed as a *documented, confirmed limitation* of the temporal
+model, not a bug in the sense of a demonstrated wrong output: the
+tool's cycle index conflates register-hop depth with physical
+clock-edge index, a distinction invisible in every single-clock design
+but real once multiple independent clocks are chained together without
+a synchronizer. A clock-domain-aware temporal model (tagging each cycle
+label with the clock it belongs to, rather than a single shared
+integer) is future work, in the same spirit as the hierarchy redesign
+documented in `docs/LIMITATIONS.md`.
+
+## Step 16 — Finite State Machine Generalization
+
+### Benchmark
+
+`benchmarks/rtl/fsm_test.sv`: a 3-state FSM (`IDLE → RUN → DONE →
+IDLE`) with synchronous reset, written as an `always_ff` block with a
+`case` statement on `state`. Converted to real CIRCT MLIR via
+`circt-verilog`:
+
+```mlir
+hw.module @fsm_test(in %clk : i1, in %rst : i1, in %start : i1, out state : i2) {
+  %true = hw.constant true
+  %c1_i2 = hw.constant 1 : i2
+  %c0_i2 = hw.constant 0 : i2
+  %false = hw.constant false
+  %0 = comb.icmp ceq %state, %c0_i2 : i2
+  %1 = comb.concat %false, %start : i1, i1
+  %2 = comb.icmp ceq %state, %c1_i2 : i2
+  %3 = comb.concat %2, %false : i1, i1
+  %4 = comb.xor %rst, %true : i1
+  %5 = comb.or %0, %rst : i1
+  %6 = comb.mux %5, %c0_i2, %3 : i2
+  %7 = comb.and %0, %4 : i1
+  %8 = comb.mux %7, %1, %6 : i2
+  %9 = seq.to_clock %clk
+  %state = seq.firreg %8 clock %9 : i2
+  hw.output %state : i2
+}
+```
+
+Notably, `circt-verilog` folded the synchronous reset entirely into
+ordinary combinational mux/compare/boolean logic feeding `%8`, rather
+than using `seq.firreg`'s native `reset` clause — unlike Steps 10, 11,
+and 13. This exercises the *generic* `comb.*` → DATA handling path
+(covering `comb.icmp`, `comb.concat`, `comb.xor`, `comb.and`,
+`comb.or`, `comb.mux`, none of which needed special-casing) rather than
+the dedicated reset-dependency code added in Step 10, and is the first
+benchmark with a self-referential register (`state` feeds its own
+next-value computation through several intervening combinational
+operations).
+
+Criterion: `<state, 3>`, `--min-cycle 0`
+
+### Slice Result
+
+The traversal correctly unrolled the self-referential dependency three
+times, revisiting the full `%0`–`%8` combinational cloud at cycles 0,
+1, and 2, each time correctly computing `source_cycle = current_cycle - 1`
+through the `seq.firreg` STATE edge:
+
+- Original MLIR operations: 15
+- Final retained operations: 15
+- Final removable operations: 0
+- **Potential reduction: 0.00%**
+
+This 0% result is structurally correct, not a weak result: this FSM has
+a single flat `comb.mux` cascade that computes `state`'s entire next
+value every cycle, with no independent sub-logic that is irrelevant to
+*any* depth of a `<state, N>` criterion — unlike Step 14's
+`multi_clock_test`, where `out_b`'s cone was genuinely disconnected
+from `out_a`'s. No criterion on `state` alone can show reduction in
+this specific design; that is a property of the RTL, not a slicer
+limitation. (A design with a second, narrower-dependency output — e.g.
+a `busy` signal defined only by `state == RUN` — would be needed to
+demonstrate a genuinely reducible FSM benchmark; not built here, noted
+as a possible follow-up.)
+
+### Structural Validation
+
+- CIRCT MLIR validation (`circt-opt`, round-tripped unchanged): PASS
+- Miter SSA validation: PASS
+- Instance arity: MATCH
+- Undefined SSA references: NONE
+
+### Behavioral Validation
+
+A dedicated testbench was created at
+`benchmarks/tb/tb_miter_fsm_test.sv`. As in Step 14, `state` has no
+reset clause on the `seq.firreg` itself (reset is folded into the comb
+logic instead), so the same no-reset power-up `X` hazard applies; the
+settling-delay fix from Step 14 (`#1` after `@(posedge clk)` before
+sampling `match`) was applied from the start this time, avoiding a
+repeat of that false failure.
+
+The testbench exercises:
+
+1. reset held through the first two clock edges
+2. `start` held asserted, letting the FSM free-run `IDLE → RUN → DONE
+   → IDLE → ...`
+3. reset re-engaged mid-run (cycle 10) and released (cycle 11)
+4. continued free-running operation
+
+Result: PASS - reduced module matched original on every cycle (20
+cycles checked).
+
+### Conclusion
+
+The cycle-aware dependency analysis correctly handles a self-referential
+register whose next-state is computed through a multi-operation,
+multi-type (`comb.icmp`/`concat`/`xor`/`and`/`or`/`mux`) combinational
+cloud, unrolling the same operation set correctly across multiple
+cycles without any FSM-specific code. This benchmark closes
+**Generalization Benchmark #6 — Finite state machines**.
+
+## Step 17 — FSM with Unrelated Logic (Reducible FSM Benchmark)
+
+### Motivation
+
+Step 16 fully validated FSM traversal but showed 0% reduction, because
+that FSM's entire `comb.mux` cascade is relevant to any depth of a
+`<state, N>` criterion — a property of that specific RTL, not a slicer
+limitation. This step adds a second, independent register cone to the
+same module and slices only on `state`, to directly test whether the
+slicer separates FSM-relevant logic from co-located irrelevant logic
+sharing the same clock.
+
+### Benchmark
+
+`benchmarks/rtl/fsm_unrelated_test.sv`: the Step 16 FSM, with an added
+unrelated register (`unrelated_out <= extra_in + 1`) on the same clock,
+with zero dependency on `state`. Converted via `circt-verilog`:
+
+```mlir
+hw.module @fsm_unrelated_test(in %clk : i1, in %rst : i1, in %start : i1, in %extra_in : i4, out state : i2, out unrelated_out : i4) {
+  ... (same FSM mux cascade as Step 16, operations %0-%8, %true/%c1_i2/%c0_i2/%false) ...
+  %9 = seq.to_clock %clk
+  %state = seq.firreg %8 clock %9 : i2
+  %10 = comb.add %extra_in, %c1_i4 : i4
+  %unrelated_out = seq.firreg %10 clock %9 : i4
+  hw.output %state, %unrelated_out : i2, i4
+}
+```
+
+Note both registers share the same `%9 = seq.to_clock %clk` — this
+specifically tests whether a shared structural (clock) dependency is
+distinguished correctly from the register's own semantic (STATE)
+dependency.
+
+Criterion: `<state, 3>`, `--min-cycle 0`
+
+### Slice Result
+
+- `%10 = comb.add %extra_in, %c1_i4`, `%c1_i4`, and `%unrelated_out =
+  seq.firreg %10 clock %9` were all correctly identified as irrelevant
+  and removed
+- `%9 = seq.to_clock %clk` correctly retained as `STRUCTURAL KEEP`,
+  shared by both the kept `%state` register and the removed
+  `%unrelated_out` register — confirming a structural (clock)
+  dependency shared across an irrelevant register cone does not cause
+  that cone to be incorrectly retained
+- Original MLIR operations: 18
+- Final retained operations: 15
+- Final removable operations: 3
+- **Potential reduction: 16.67%**
+
+The reduced module's `unrelated_out` output port is dropped entirely
+from the signature; the unused `extra_in` input port is retained
+(same boundary-port-preservation behavior as Steps 14 and elsewhere).
+
+### Structural Validation
+
+- CIRCT MLIR validation (`circt-opt`, round-tripped unchanged): PASS
+- Miter SSA validation: PASS
+- Instance arity: MATCH
+- Undefined SSA references: NONE
+- The generated miter correctly handles the asymmetric output lists
+  (`orig_unrelated_out` bound but not compared), same pattern as Step 14
+
+### Behavioral Validation
+
+A dedicated testbench was created at
+`benchmarks/tb/tb_miter_fsm_unrelated_test.sv`, reusing the Step 16 FSM
+stimulus pattern (reset held initially, `start` held asserted to free-
+run the FSM, reset re-engaged mid-run at cycle 10/11, settling delay
+applied from the start) plus an independently varying `extra_in` to
+confirm the unrelated logic running in the original module does not
+interfere with the criterion signal.
+
+Result: PASS - reduced module matched original on every cycle (20
+cycles checked).
+
+### Tooling note
+
+This run's criterion (`state` at cycle 3) collided with Step 16's in
+`experiments/state_cycle3/`, per the known directory-naming caveat in
+`docs/REPRODUCIBILITY.md` §10. No new information was lost: Step 16's
+full console output is already captured above.
+
+### Conclusion
+
+The cycle-aware dependency analysis correctly separates FSM-relevant
+logic from co-located, same-clock, structurally-adjacent but
+semantically irrelevant logic, producing a genuine, CIRCT-validated and
+simulation-validated 16.67% reduction while preserving full FSM
+correctness. Combined with Step 16, this closes **Generalization
+Benchmark #6 — Finite state machines** with both a full-traversal
+(0% reduction) and a reducible (16.67% reduction) case documented.
+
+## Step 18 — Pipeline Generalization (Full-Chain Temporal Traversal)
+
+### Benchmark
+
+`benchmarks/rtl/pipeline_test.sv` — a 3-stage synchronous pipeline with
+synchronous reset:
+
+```systemverilog
+module pipeline_test (
+    input  logic       clk,
+    input  logic       rst,
+    input  logic [3:0] data_in,
+    output logic [3:0] output_value
+);
+    logic [3:0] stage1, stage2, stage3;
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            stage1 <= 4'd0; stage2 <= 4'd0; stage3 <= 4'd0;
+        end else begin
+            stage1 <= data_in + 4'd1;
+            stage2 <= stage1 + 4'd1;
+            stage3 <= stage2 + 4'd1;
+        end
+    end
+
+    assign output_value = stage3;
+endmodule
+```
+
+Converted via `circt-verilog`. As with Steps 16/17's FSM designs, slang
+folds the synchronous reset entirely into `comb.xor`/`comb.mux` logic
+feeding each register's `next` operand, rather than using
+`seq.firreg`'s native `reset sync` clause — all three registers are
+plain (no-reset-keyword) `seq.firreg`s sharing one clock (`%7`) and one
+reset-control signal (`%3 = comb.xor %rst, %true`).
+
+Criterion: `<output_value, 3>`, `--min-cycle 0` — chosen specifically to
+force a full 3-hop unroll of the register chain back to `data_in`.
+
+### Slice Result
+
+Backward traversal correctly walked three successive STATE-dependency
+hops with consistent offset arithmetic at each:
+
+- `stage3@3` → `%6@2` (next-value mux) → `stage2@2`
+- `stage2@2` → `%5@1` → `stage1@1`
+- `stage1@1` → `%4@0` → `data_in@0`
+
+The shared reset-control chain (`%3`/`%true`/`%rst`) was correctly
+re-tracked at every one of the three visited cycles (0, 1, 2), and the
+shared clock (`%7`) was correctly placed in `STRUCTURAL KEEP`, never
+cycle-indexed.
+
+- Original MLIR operations: 14
+- Final retained operations: 14
+- Final removable operations: 0
+- **Potential reduction: 0.00%**
+
+This is structurally correct, not a tooling gap: every operation is
+necessary to compute `output_value` three cycles deep through a clean,
+non-branching 3-deep register chain — directly analogous to Step 16's
+FSM full-traversal result (0% reduction where no sub-logic is
+irrelevant to any depth of the criterion).
+
+### Structural Validation
+
+- CIRCT MLIR validation (`circt-opt`, round-tripped unchanged): PASS
+- Miter SSA validation: PASS (3 modules, no undefined SSA references,
+  instance arity matches)
+- `circt-opt` syntax check on the miter: PASS (unchanged)
+- This is a symmetric case: both `orig` and `reduced` instances share
+  an identical port signature (`clk`, `rst`, `data_in` -> `output_value`)
+  since nothing was removed
+
+### Behavioral Validation
+
+A dedicated testbench was created at `benchmarks/tb/tb_miter_pipeline_test.sv`.
+Because this design (unlike Steps 14/16/17) has a genuine synchronous
+reset rather than no reset at all, the testbench explicitly holds `rst`
+high for 2 clock cycles before releasing it, then drives `data_in`
+through a 20-cycle stimulus sequence, sampling `match` with the
+Step-14 settling-delay fix (`#1` after the clock edge before checking).
+
+Result: PASS - reduced module matched original on every cycle (20
+cycles checked), with the expected 3-cycle pipeline latency visible in
+the output trace (e.g. `output=0` through the reset/fill period, then
+`output` tracking `data_in` from 3 cycles earlier).
+
+### Conclusion
+
+The cycle-aware dependency analysis correctly performs multi-hop
+temporal traversal through a straight-line register chain of depth 3,
+with correct offset propagation at every hop and correct re-tracking of
+a reset-control signal shared across all three registers. The 0%
+reduction result is a property of this RTL (a clean, fully-necessary
+pipeline with no prunable sub-logic for a full-depth criterion), not a
+limitation of the tool — see Step 19 for a variant engineered to
+produce a genuine, non-trivial reduction.
+
+## Step 19 — Pipeline with Unrelated Logic (Reducible Pipeline Benchmark)
+
+Built in direct response to the same pattern that motivated Step 17: a
+pipeline-only benchmark with 0% reduction demonstrates correct full
+traversal, but does not demonstrate that the tool can *prune* logic
+around a pipeline it must otherwise preserve in full.
+
+### Benchmark
+
+`benchmarks/rtl/pipeline_unrelated_test.sv` = Step 18's pipeline plus an
+added, same-clock, same-reset, data-independent register:
+
+```systemverilog
+module pipeline_unrelated_test (
+    input  logic       clk,
+    input  logic       rst,
+    input  logic [3:0] data_in,
+    input  logic [3:0] extra_in,
+    output logic [3:0] output_value,
+    output logic [3:0] unrelated_out
+);
+    logic [3:0] stage1, stage2, stage3, unrelated_reg;
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            stage1 <= 4'd0; stage2 <= 4'd0; stage3 <= 4'd0;
+            unrelated_reg <= 4'd0;
+        end else begin
+            stage1        <= data_in + 4'd1;
+            stage2        <= stage1 + 4'd1;
+            stage3        <= stage2 + 4'd1;
+            unrelated_reg <= extra_in + 4'd1;
+        end
+    end
+
+    assign output_value  = stage3;
+    assign unrelated_out = unrelated_reg;
+endmodule
+```
+
+MLIR: 4 independent `seq.firreg`s (`stage1`, `stage2`, `stage3`,
+`unrelated_reg`) sharing one clock (`%9`) and one reset-control signal
+(`%4`). `unrelated_reg`'s own cone (`%3 = comb.add %extra_in, %c1_i4`,
+`%8 = comb.mux %4, %3, %c0_i4`) has zero data dependency on the
+pipeline chain.
+
+Criterion: `<output_value, 3>`, `--min-cycle 0`.
+
+### Slice Result
+
+- The full 3-stage pipeline chain (identical to Step 18's retained set)
+  was correctly retained in its entirety
+- `unrelated_reg`'s entire cone (`%3`, `%8`, and `unrelated_reg` itself)
+  was correctly identified as irrelevant and removed
+- The shared clock (`%9`) correctly stayed in `STRUCTURAL KEEP` without
+  pulling `unrelated_reg`'s removed cone back in — confirming, as in
+  Step 17, that a structural (clock) dependency shared across an
+  irrelevant register cone does not cause that cone to be retained
+- Original MLIR operations: 17
+- Final retained operations: 14
+- Final removable operations: 3
+- **Potential reduction: 17.65%**
+
+The reduced module's `unrelated_out` output port is dropped entirely
+from the signature; the unused `extra_in` input port is retained (same
+boundary-port-preservation behavior as Steps 14/17).
+
+### Tooling note
+
+This run's criterion (`output_value` at cycle 3) initially collided
+with Step 18's `experiments/output_value_cycle3/` per the known
+directory-naming caveat in `docs/REPRODUCIBILITY.md` §10; a unique
+`pipeline_unrelated_output_cycle3` experiment directory was used for
+`--reduced` to avoid this.
+
+### Structural Validation
+
+- CIRCT MLIR validation (`circt-opt`, round-tripped unchanged): PASS
+- Miter SSA validation: PASS (3 modules, no undefined SSA references,
+  instance arity matches)
+- `circt-opt` syntax check on the miter: PASS (unchanged)
+- The generated miter correctly handles the asymmetric output lists
+  (original has 2 outputs, reduced has 1; `orig_unrelated_out` bound
+  from the instance but excluded from the `match` comparison), same
+  pattern as Steps 14 and 17
+
+### Behavioral Validation
+
+A dedicated testbench was created at
+`benchmarks/tb/tb_miter_pipeline_unrelated_test.sv`. An initial draft
+omitted driving `rst` and `extra_in` entirely (leaving them floating,
+which would have produced spurious `X` propagation through the reset
+mux for all 20 cycles, analogous in spirit to the Step 14 sampling-race
+finding but caused by missing stimulus rather than a sampling race);
+this was caught before simulation by inspecting the miter's actual
+port list and corrected. The final testbench holds `rst` for 2 clock
+cycles before releasing it, drives `data_in` through the same 20-cycle
+stimulus sequence as Step 18, and drives `extra_in` independently
+(`extra_in = cycle[3:0]`) to confirm it has no bearing on `match`.
+
+Result: PASS - reduced module matched original on every cycle (20
+cycles checked), with the same 3-cycle pipeline latency pattern as
+Step 18's plain pipeline confirming the retained logic computes
+`output_value` identically.
+
+### Conclusion
+
+Combined with Step 18, this closes **Generalization Benchmark #7 —
+Pipelines** with both a full-traversal (0% reduction, Step 18) and a
+reducible (17.65% reduction, Step 19) case documented, following the
+same two-benchmark pattern established for FSMs in Steps 16/17.

@@ -7,3 +7,8 @@ __pycache__/
 a.out
 *.exe
 *.obj
+
+# Generated CIRCT/SystemVerilog artifacts
+*_real.sv
+*_clean.sv
+*_real_utf8.sv

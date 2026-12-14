@@ -145,3 +145,52 @@ For every new benchmark or criterion, record:
 - Known limitations and any failed cases
 
 Do not label a result formally equivalent unless a formal equivalence run was actually completed and its inputs, assumptions, command, and result are preserved.
+
+## 10. Known tooling caveat: experiment-directory collisions
+
+`cycle_slice_tool_v4_portfix.py` derives its validation/SV-generation
+output directory as:
+
+```python
+experiment_dir = os.path.join(
+    "experiments",
+    f"{criterion_output}_cycle{criterion_cycle}"
+)
+```
+
+This is computed solely from the `--output`/`--cycle` arguments and is
+**independent of `--reduced`**, which only redirects where the reduced
+MLIR itself is written. Any two runs that share the same criterion
+output-port name and cycle number — regardless of which benchmark they
+actually belong to — silently write their `validation.txt` and
+`reduced.sv` into the same `experiments/<name>_cycle<N>/` folder,
+overwriting whatever was there.
+
+Confirmed in practice: `benchmarks/rtl/hierarchy_test.sv` (Step 12),
+`benchmarks/rtl/reset_async_test.sv` (Step 13), and
+`benchmarks/rtl/cdc_chain_test.sv` (Step 15) all use the output-port
+name `output_value` at `--cycle 1`, so all three wrote their
+`validation.txt`/`reduced.sv` into `experiments/output_value_cycle1/`.
+By the time the Step 15 CDC experiment ran, that folder held a mixed,
+internally inconsistent state: `reduced.mlir` from the Step 13 run
+(the only file `--reduced` actually redirects) alongside
+`validation.txt`/`reduced.sv` from whichever run went last — a snapshot
+that does not correspond to any single historical experiment.
+
+This has not corrupted the thesis record itself: each run's full
+console output was captured into `THESIS_PROGRESS.md` at the time it
+ran, and that transcript is authoritative. But the on-disk
+`experiments/<name>_cycle<N>/` folder should not be treated as a
+reliable snapshot of a specific past run unless its criterion name is
+unique across all benchmarks, or it was backed up immediately after
+that run (as done for Step 15 — see
+`experiments/cdc_chain_cycle1/artifacts_before_min_minus1/`).
+
+**Workaround until fixed:** use a distinct `--output` port name per
+benchmark where possible, or back up `experiments/<name>_cycle<N>/`
+immediately after each run before running anything else with the same
+name/cycle. **Proper fix (not yet applied):** derive `experiment_dir`
+from the same path the user passes via `--reduced` (or an explicit
+`--experiment-dir` argument), rather than recomputing it from
+`--output`/`--cycle`.
+

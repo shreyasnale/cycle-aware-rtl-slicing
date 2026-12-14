@@ -1,0 +1,25 @@
+CIRCT MLIR VALIDATION
+=====================
+
+Input file:
+F:\ThesisCycleSlicing\tmp\reduced_hierarchy_before.mlir
+
+circt-opt:
+F:\Projects\circt\build\bin\circt-opt.exe
+
+Return code: 0
+
+STDOUT
+------
+module {
+  hw.module @top(in %data_in : i4, out output_value : i4) {
+    %c1_i4 = hw.constant 1 : i4
+    %0 = comb.add %data_in, %c1_i4 : i4
+    hw.output %0 : i4
+  }
+}
+
+
+
+STDERR
+------

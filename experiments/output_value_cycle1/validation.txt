@@ -1,0 +1,34 @@
+CIRCT MLIR VALIDATION
+=====================
+
+Input file:
+experiments\multi_reg_converge_output_cycle1\reduced_check.mlir
+
+circt-opt:
+F:\Projects\circt\build\bin\circt-opt.exe
+
+Return code: 0
+
+STDOUT
+------
+module {
+  hw.module @multi_reg_converge_test(in %clk : i1, in %rst : i1, in %data_a : i4, in %data_b : i4, in %data_c : i4, in %extra_in : i4, out output_value : i4) {
+    %true = hw.constant true
+    %c0_i4 = hw.constant 0 : i4
+    %0 = comb.xor %rst, %true : i1
+    %1 = comb.mux %0, %data_a, %c0_i4 : i4
+    %2 = comb.mux %0, %data_b, %c0_i4 : i4
+    %3 = comb.mux %0, %data_c, %c0_i4 : i4
+    %4 = seq.to_clock %clk
+    %reg_a = seq.firreg %1 clock %4 : i4
+    %reg_b = seq.firreg %2 clock %4 : i4
+    %reg_c = seq.firreg %3 clock %4 : i4
+    %5 = comb.add %reg_a, %reg_b, %reg_c : i4
+    hw.output %5 : i4
+  }
+}
+
+
+
+STDERR
+------
